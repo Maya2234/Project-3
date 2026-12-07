@@ -1,0 +1,283 @@
+// meshes.js — shapes generated in code instead of loaded from a file.
+//
+// These are PLACEHOLDERS for the Blender models. They return exactly the same
+// shape of data as parseOBJ() in obj-loader.js, so the rest of the program
+// cannot tell the difference, and swapping in a Blender .obj later is a
+// one-line change in the SCENE list in main.js.
+//
+//   { positions, normals, uvs, indices, hasUVs }
+//
+// All sizes are in METERS, so the scene has real-world proportions.
+
+/**
+ * A cylinder standing on the xz plane: its base is at y = 0, its top at y = height.
+ *
+ * @param {object} options
+ * @param {number} options.radius
+ * @param {number} options.height
+ * @param {number} [options.segments=48]   how many flat strips go around; more = rounder
+ * @param {number[]} [options.uvRepeat=[1,1]] how many times the texture repeats around / up the side
+ */
+export function createCylinder({ radius, height, segments = 48, uvRepeat = [1, 1] }) {
+  const positions = [];
+  const normals = [];
+  const uvs = [];
+  const indices = [];
+
+  // ---------------------------------------------------------------------------
+  // The side: a ring of vertices at the bottom and a ring at the top.
+  //
+  // We go around the circle with angle theta. A point on the circle is
+  // (sin θ, cos θ) * radius, and the side's NORMAL at that point is simply
+  // (sin θ, 0, cos θ): it points straight out from the center axis.
+  //
+  // The loop runs segments + 1 times: the last column sits at the same place
+  // as the first, but with u = 1 instead of u = 0. That duplicate "seam"
+  // column is needed so the texture can wrap all the way around.
+  // ---------------------------------------------------------------------------
+  for (let i = 0; i <= segments; i++) {
+    const u = i / segments;               // 0 → 1 around the cylinder
+    const theta = u * Math.PI * 2;
+    const x = Math.sin(theta);
+    const z = Math.cos(theta);
+
+    for (const y of [0, height]) {        // bottom vertex, then top vertex
+      positions.push(x * radius, y, z * radius);
+      normals.push(x, 0, z);
+      // u goes around, v goes up. Images are stored top row first, so the
+      // top of the cylinder gets v = 0 to keep textures right side up.
+      uvs.push(u * uvRepeat[0], (1 - y / height) * uvRepeat[1]);
+    }
+  }
+
+  // Each strip between column i and column i+1 is a rectangle = 2 triangles.
+  //   c ---- d      (top)
+  //   |  \   |
+  //   a ---- b      (bottom)
+  // The corners are listed counter-clockwise as seen from outside.
+  for (let i = 0; i < segments; i++) {
+    const a = i * 2;
+    const b = (i + 1) * 2;
+    const c = a + 1;
+    const d = b + 1;
+    indices.push(a, b, d, a, d, c);
+  }
+
+  // ---------------------------------------------------------------------------
+  // The two caps: a "fan" of triangles around a center vertex.
+  // Caps get their OWN vertices (not shared with the side) because the cap
+  // normal points up/down while the side normal points outward. One corner
+  // position, two different normals = two different vertices. This is what
+  // makes the edge look sharp instead of smoothly rounded.
+  // ---------------------------------------------------------------------------
+  for (const [y, ny] of [[height, 1], [0, -1]]) {
+    const center = positions.length / 3;
+    positions.push(0, y, 0);
+    normals.push(0, ny, 0);
+    uvs.push(0.5, 0.5);
+
+    for (let i = 0; i <= segments; i++) {
+      const theta = (i / segments) * Math.PI * 2;
+      const x = Math.sin(theta);
+      const z = Math.cos(theta);
+      positions.push(x * radius, y, z * radius);
+      normals.push(0, ny, 0);
+      uvs.push(0.5 + 0.5 * x, 0.5 + 0.5 * z); // the cap texture is a circle cut out of the image
+    }
+
+    for (let i = 0; i < segments; i++) {
+      const first = center + 1 + i;
+      // Flip the order on the bottom cap so it is counter-clockwise from below.
+      if (ny > 0) indices.push(center, first, first + 1);
+      else indices.push(center, first + 1, first);
+    }
+  }
+
+  return {
+    positions: new Float32Array(positions),
+    normals: new Float32Array(normals),
+    uvs: new Float32Array(uvs),
+    indices: new Uint32Array(indices),
+    hasUVs: true,
+  };
+}
+
+/**
+ * A "lathe" shape (surface of revolution): draw half an outline in 2D, then spin
+ * it 360° around the y axis, like a vase on a pottery wheel or wood on a lathe.
+ * Perfect for round parts like the pole's floor base and ceiling mount.
+ *
+ * @param {number[][]} profile  points [radius, y], listed from the bottom center,
+ *   outward, then up and back in. Repeat a point twice to make a SHARP edge there;
+ *   otherwise the surface is smooth through it.
+ * @param {number} [segments=64] steps around the circle
+ */
+export function createLathe(profile, segments = 64) {
+  const positions = [];
+  const normals = [];
+  const uvs = [];
+  const indices = [];
+
+  // --- 1. A 2D normal for each profile point ---
+  // A profile segment going in direction (dr, dy) has the outward 2D normal (dy, -dr):
+  // the direction rotated 90° clockwise. (Going outward along the bottom, (1, 0),
+  // gives (0, -1): pointing down. Going up the side, (0, 1), gives (1, 0): pointing out.)
+  const segmentNormal = (a, b) => {
+    const dr = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const len = Math.hypot(dr, dy);
+    return len === 0 ? null : [dy / len, -dr / len];
+  };
+  const profileNormals = profile.map((p, i) => {
+    const before = i > 0 ? segmentNormal(profile[i - 1], p) : null;
+    const after = i < profile.length - 1 ? segmentNormal(p, profile[i + 1]) : null;
+    // A repeated point has a zero-length segment on one side (null), so it only
+    // takes the normal of the other side: that's what makes the sharp edge.
+    if (before && after) {
+      const n = [before[0] + after[0], before[1] + after[1]]; // smooth: average both sides
+      const len = Math.hypot(n[0], n[1]) || 1;
+      return [n[0] / len, n[1] / len];
+    }
+    return before ?? after ?? [1, 0];
+  });
+
+  // v runs along the profile by distance, so a texture isn't stretched.
+  const lengths = [0];
+  for (let i = 1; i < profile.length; i++) {
+    lengths.push(lengths[i - 1] + Math.hypot(profile[i][0] - profile[i - 1][0], profile[i][1] - profile[i - 1][1]));
+  }
+  const totalLength = lengths[lengths.length - 1] || 1;
+
+  // --- 2. Spin the profile around the y axis ---
+  // A 2D point (r, y) at angle θ becomes the 3D point (r·sinθ, y, r·cosθ), and its
+  // 2D normal (nr, ny) becomes (nr·sinθ, ny, nr·cosθ): the same rotation.
+  for (let i = 0; i <= segments; i++) {
+    const u = i / segments;
+    const theta = u * Math.PI * 2;
+    const s = Math.sin(theta);
+    const c = Math.cos(theta);
+    profile.forEach(([r, y], j) => {
+      const [nr, ny] = profileNormals[j];
+      positions.push(r * s, y, r * c);
+      normals.push(nr * s, ny, nr * c);
+      uvs.push(u, lengths[j] / totalLength);
+    });
+  }
+
+  // --- 3. Connect neighboring columns into quads (2 triangles each) ---
+  const rows = profile.length;
+  for (let i = 0; i < segments; i++) {
+    for (let j = 0; j < rows - 1; j++) {
+      const a = i * rows + j;       // this column, this point
+      const b = (i + 1) * rows + j; // next column, same point
+      indices.push(a, b, b + 1, a, b + 1, a + 1);
+    }
+  }
+
+  return {
+    positions: new Float32Array(positions),
+    normals: new Float32Array(normals),
+    uvs: new Float32Array(uvs),
+    indices: new Uint32Array(indices),
+    hasUVs: true,
+  };
+}
+
+/**
+ * Points along a circular arc, for rounded edges in a lathe profile.
+ * Angles in degrees, measured from the +r axis toward +y.
+ */
+export function arc(centerR, centerY, radius, fromDeg, toDeg, steps = 6) {
+  const points = [];
+  for (let i = 0; i <= steps; i++) {
+    const a = ((fromDeg + (toDeg - fromDeg) * (i / steps)) * Math.PI) / 180;
+    points.push([centerR + radius * Math.cos(a), centerY + radius * Math.sin(a)]);
+  }
+  return points;
+}
+
+/**
+ * Brushed-metal texture for the pole, with a few smudges.
+ *
+ * Why it matters: a perfectly smooth round pole looks the SAME whether it spins
+ * or not, because its reflections belong to the room, not to the pole. Marks ON
+ * the surface (grain, fingerprints) rotate with the pole, and that is how your
+ * eye can tell it turns with you while the reflections slide over it.
+ *
+ * Layout: u (x) goes around the pole, v (y) runs along its length. The pole is
+ * ~16 cm around and 3 m long, so this image gets stretched a lot vertically:
+ * thin vertical lines become long brush strokes, and smudges are drawn squashed
+ * so they come out roughly round on the pole.
+ */
+export function createBrushedMetalImage(baseColor = [212, 215, 220], width = 256, height = 1024) {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+
+  // Seeded random numbers, so the pole looks the same every time you reload.
+  let seed = 12345;
+  const random = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+
+  const [r, g, b] = baseColor;
+  ctx.fillStyle = `rgb(${r}, ${g}, ${b})`;
+  ctx.fillRect(0, 0, width, height);
+
+  // Brush grain: many thin vertical lines, each slightly lighter or darker.
+  for (let x = 0; x < width; x++) {
+    const shade = (random() - 0.5) * 18;
+    ctx.fillStyle = `rgba(${shade > 0 ? 255 : 0}, ${shade > 0 ? 255 : 0}, ${shade > 0 ? 255 : 0}, ${Math.abs(shade) / 255 * 3})`;
+    ctx.fillRect(x, 0, 1, height);
+  }
+
+  // Smudges (hand marks), mostly at grabbing height: soft darker patches.
+  for (let i = 0; i < 14; i++) {
+    const x = random() * width;
+    const y = height * (0.25 + random() * 0.6);
+    const w = 20 + random() * 40;
+    const h = w * 0.22; // squashed: the image is stretched ~4x vertically on the pole
+    const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+    grad.addColorStop(0, 'rgba(60, 55, 50, 0.22)');
+    grad.addColorStop(1, 'rgba(60, 55, 50, 0)');
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(w, h);
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(0, 0, 1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+  return canvas;
+}
+
+/** A tiny image filled with one color, for objects that don't need a texture pattern. */
+export function createSolidImage(color) {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 4;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = color;
+  ctx.fillRect(0, 0, 4, 4);
+  return canvas;
+}
+
+/**
+ * A checkerboard image drawn on a <canvas>. WebGL accepts a canvas anywhere it
+ * accepts an image, so this works with createTexture() from helpers.js.
+ *
+ * Placeholder textures: a checkerboard makes the UV layout easy to SEE.
+ * Stretched squares = stretched UVs.
+ */
+export function createCheckerImage(colorA, colorB, squares = 8, size = 256) {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  const step = size / squares;
+  for (let row = 0; row < squares; row++) {
+    for (let col = 0; col < squares; col++) {
+      ctx.fillStyle = (row + col) % 2 === 0 ? colorA : colorB;
+      ctx.fillRect(col * step, row * step, step, step);
+    }
+  }
+  return canvas;
+}
