@@ -9,7 +9,7 @@ const { mat4, vec3 } = glMatrix;
 // Loading files (each returns a Promise)
 // =============================================================================
 
-/** Fetch a text file (OBJ, GLSL, ...). Rejects with a helpful message on failure. */
+/** Fetch a text file (GLSL shaders, ...). Rejects with a helpful message on failure. */
 export async function loadText(url) {
   let response;
   try {

@@ -3,9 +3,8 @@
 // Read top to bottom: SCENE lists what's in the world, main() runs the startup
 // steps in order, setUpControls() wires up the arrows, and render() draws one frame.
 
-import { parseOBJ } from './obj-loader.js';
 import {
-  loadText, loadImage, showError, getWebGL2Context, resizeCanvasToDisplaySize,
+  loadText, showError, getWebGL2Context, resizeCanvasToDisplaySize,
   createProgram, getUniforms, createAttributeBuffer, createIndexBuffer, createTexture,
   OrbitCamera,
 } from './helpers.js';
@@ -21,13 +20,11 @@ const { mat3, mat4 } = glMatrix;
 // The scene. Units are meters; the stage floor is centered on the origin and
 // the pole runs up the y axis.
 //
-// Each object either:
-//   * is GENERATED in code:  mesh: () => createCylinder(...), texture: () => <image or canvas>
-//   * or is LOADED from Blender:  obj: 'models/stage.obj', texture: 'models/stage.png'
-//
-// The cylinders below are placeholders. When your Blender model is ready,
-// replace an entry with the obj/texture form, e.g.
-//   { name: 'stage', obj: 'models/stage.obj', texture: 'models/stage_albedo.png', position: [0, 0, 0] },
+// Every object is GENERATED in code (see meshes.js):
+//   mesh:     () => the shape (positions, normals, UVs, triangles)
+//   texture:  () => an image or <canvas> drawn in code
+//   material: how its surface reacts to light (see MATERIALS)
+//   position / scale: where it stands in the world (its model matrix)
 // -----------------------------------------------------------------------------
 const STAGE_HEIGHT = 0.25;
 const POLE_LENGTH = 3.0;
@@ -126,6 +123,8 @@ const LIGHT_WALL = {
   extraRingsPerRadian: 0.6, // added speed per rad/s of spin: full spin (2.5 rad/s) ≈ 2.3 rings/s
   fadeInSeconds: 4.0,       // how long the show takes to fully light up once you spin
   fadeOutSeconds: 6.0,      // how long it takes to go fully dark after you stop
+  holdAfterStopSeconds: 2.0, // after you let go, everything stays this long before fading starts
+  graffitiFillSeconds: 30.0,     // Graffiti: seconds of spinning until the wall is completely covered
 };
 
 // The interpolation rules in ripple.frag, in order (the number is the mode).
@@ -139,10 +138,10 @@ const RULE_NAMES = [
   'Ripple',
   'Growing territory',
   'Growing wireframe',
-  'Y2K',
+  'Graffiti',
 ];
-const DEFAULT_MODE_EVEN = 8; // Y2K
-const DEFAULT_MODE_ODD = 8;  // Y2K
+const DEFAULT_MODE_EVEN = 8; // graffiti
+const DEFAULT_MODE_ODD = 8;  // graffiti
 
 const AMBIENT = 0.12; // a little light everywhere, so shadowed sides aren't pitch black
 
@@ -165,10 +164,11 @@ let wallUniforms;
 let wall;               // { vao, vertexCount }
 let ripplePhase = 0;    // how far the ripples have traveled; advanced by spinning (see render)
 let showLevel = 0;      // 0 = dark, 1 = every triangle lit; follows your spin SLOWLY (see render)
-// Spin windows: [start, end] times (seconds) of the current and previous spin. See render().
-let wasSpinning = false;
-let currentSpinWindow = [-1e6, -1e6];
-let previousSpinWindow = [-1e6, -1e6];
+let spinning = false;   // a spin arrow is held while on the pole (see render)
+let stillSeconds = 0;   // seconds since you last spun (0 while spinning)
+let layoutSeed = 0;     // graffiti arrangement number (fixed: every spin builds on the same wall)
+let graffitiSpinTime = 0;    // Graffiti: seconds spent spinning since the wall was last dark
+let graffitiLevel = 0;       // Graffiti: 1 while spinning, drains to 0 after you stop (its fade-out)
 let poleCamera;      // first-person camera (the real experience)
 let orbitCamera;     // free camera for debugging: look at the scene from outside
 let useOrbitCamera = false;
@@ -205,7 +205,7 @@ async function main() {
   wallUniforms = getUniforms(gl, wallProgram, [
     'uView', 'uProjection', 'uShowLevel', 'uRipplePhase',
     'uModeEven', 'uModeOdd', 'uTime', 'uGlowEdges',
-    'uCircumference', 'uSpawnWindows',
+    'uCircumference', 'uSpinTime', 'uGraffitiLevel', 'uFillSeconds', 'uLayoutSeed',
   ]);
   wall = uploadWall(createTriangleWall(LIGHT_WALL));
 
@@ -213,30 +213,21 @@ async function main() {
   orbitCamera = new OrbitCamera(canvas);
   orbitCamera.target[1] = 1.2; // orbit around the middle of the pole, not the floor
 
-  // Load every scene object at the same time and wait for all of them.
-  setStatus('Loading scene…');
-  objects = await Promise.all(SCENE.map(loadSceneObject));
+  // Build every scene object (all generated in code, so nothing to download).
+  objects = SCENE.map(buildSceneObject);
 
   setUpControls();
   requestAnimationFrame(render);
 }
 
 // -----------------------------------------------------------------------------
-// Loading scene objects
+// Building scene objects
 // -----------------------------------------------------------------------------
 
-async function loadSceneObject(entry) {
-  let mesh;
-  let image;
-  if (entry.obj) {
-    const [objText, loadedImage] = await Promise.all([loadText(entry.obj), loadImage(entry.texture)]);
-    // normalize: false keeps Blender's real sizes (meters) instead of squashing into [-1, 1].
-    mesh = parseOBJ(objText, { normalize: false });
-    image = loadedImage;
-  } else {
-    mesh = entry.mesh();
-    image = entry.texture();
-  }
+/** Generate one SCENE entry's mesh and texture and upload them to the GPU. */
+function buildSceneObject(entry) {
+  const mesh = entry.mesh();
+  const image = entry.texture();
 
   // The MODEL matrix places this object in the world (object space → world space).
   // placementMatrix is the fixed part (where it stands). Objects that spin get a
@@ -326,7 +317,11 @@ function setUpControls() {
   const tableBody = document.querySelector('#mode-table tbody');
   RULE_NAMES.forEach((ruleName, mode) => {
     const row = tableBody.insertRow();
-    row.insertCell().textContent = `${mode}. ${ruleName}`;
+    const nameCell = row.insertCell();
+    const number = document.createElement('span');
+    number.className = 'num';
+    number.textContent = mode;
+    nameCell.append(number, ruleName);
     for (const [group, defaultMode] of [['mode-even', DEFAULT_MODE_EVEN], ['mode-odd', DEFAULT_MODE_ODD]]) {
       const radio = document.createElement('input');
       radio.type = 'radio';
@@ -351,8 +346,15 @@ function smoothstep(edge0, edge1, x) {
   return t * t * (3 - 2 * t);
 }
 
-function setStatus(text) {
-  document.getElementById('status').textContent = text;
+/** Fill in the "You" readout in the panel. */
+function setStatus(camera) {
+  const degrees = ((camera.angle * 180 / Math.PI) % 360 + 360) % 360;
+  const show = (id, text) => { document.getElementById(id).textContent = text; };
+  show('status-mode', camera.mode === 'holding' ? 'holding the pole' : 'walking');
+  show('status-angle', `${degrees.toFixed(0)}°`);
+  show('status-height', `${camera.height.toFixed(2)} m`);
+  show('status-distance', `${camera.distance.toFixed(2)} m`);
+  show('status-spin', `${camera.spinVelocity.toFixed(2)} rad/s`);
 }
 
 // -----------------------------------------------------------------------------
@@ -387,21 +389,23 @@ function uploadWall(mesh) {
  * always drawn on top of it. Everything on stage is closer than the wall anyway.
  */
 function drawRippleWall(view, projection, time) {
-  if (showLevel <= 0) return; // fully dark: nothing to draw
+  if (showLevel <= 0 && graffitiLevel <= 0) return; // fully dark: nothing to draw
 
   gl.useProgram(wallProgram);
   gl.uniformMatrix4fv(wallUniforms.uView, false, view);
   gl.uniformMatrix4fv(wallUniforms.uProjection, false, projection);
   gl.uniform1f(wallUniforms.uShowLevel, showLevel);
-  // (start, end) of the current spin and (start, end) of the previous one, packed in a vec4.
-  gl.uniform4f(wallUniforms.uSpawnWindows, ...currentSpinWindow, ...previousSpinWindow);
+  gl.uniform1f(wallUniforms.uSpinTime, graffitiSpinTime);
+  gl.uniform1f(wallUniforms.uGraffitiLevel, graffitiLevel);
+  gl.uniform1f(wallUniforms.uFillSeconds, LIGHT_WALL.graffitiFillSeconds);
+  gl.uniform1f(wallUniforms.uLayoutSeed, layoutSeed);
   gl.uniform1f(wallUniforms.uTime, time);
   // The radio buttons pick the rule for even and odd triangles (see RULE_NAMES).
   gl.uniform1i(wallUniforms.uModeEven, Number(document.querySelector('input[name="mode-even"]:checked').value));
   gl.uniform1i(wallUniforms.uModeOdd, Number(document.querySelector('input[name="mode-odd"]:checked').value));
   gl.uniform1i(wallUniforms.uGlowEdges, document.getElementById('glow-edges').checked ? 1 : 0);
 
-  // Y2K rule: it works in meters on the unrolled wall, so it needs the wall's length.
+  // Graffiti rule: it works in meters on the unrolled wall, so it needs the wall's length.
   gl.uniform1f(wallUniforms.uCircumference, wall.circumference);
   gl.uniform1f(wallUniforms.uRipplePhase, ripplePhase);
 
@@ -448,30 +452,41 @@ function render(timeMs) {
   // SPINNING = a spin arrow is held while you're on the pole. (Not "spin speed > 0":
   // after you let go, the speed takes about a second to glide to zero, and the
   // show must not keep growing during that glide.)
-  const spinning = poleCamera.mode === 'holding' && poleCamera.input.spin !== 0;
+  spinning = poleCamera.mode === 'holding' && poleCamera.input.spin !== 0;
+
+  // Spinning again never restarts the show: the graffiti arrangement and its spin
+  // clock carry over from every earlier spin, so whatever you've built up comes
+  // back and keeps growing.
+  //
+  // FADING WAITS A MOMENT: after you let go, everything holds for
+  // holdAfterStopSeconds before it starts to fade. So tapping the spin button
+  // again and again doesn't strip graphics away between taps.
+  stillSeconds = spinning ? 0 : stillSeconds + dt;
+  const fading = stillSeconds > LIGHT_WALL.holdAfterStopSeconds;
+
+  // Graffiti timing: the spin clock only runs while you spin, so stickers keep
+  // arriving for as long as you keep going. graffitiLevel is the fade-out: it comes
+  // back up within half a second when you spin, and drains once fading starts.
+  if (spinning) {
+    graffitiSpinTime += dt;
+    graffitiLevel = Math.min(1, graffitiLevel + dt / 0.5);
+  } else if (fading) {
+    graffitiLevel = Math.max(0, graffitiLevel - dt / LIGHT_WALL.fadeOutSeconds);
+  }
 
   // SHOW LEVEL: how far the show has faded in, 0..1.
-  // While spinning, `target` is where your speed says it should be (0 when slow,
-  // 1 near full speed). Once you stop, the target is 0. showLevel walks toward the
-  // target at a fixed, slow rate, so it lags behind: fadeInSeconds to fill up,
-  // fadeOutSeconds to drain. Each triangle in ripple.frag lights up when showLevel
-  // passes its own delay, so after you stop the level only falls, and no new
-  // triangles can light up.
-  const target = spinning ? smoothstep(0.15, 1.5, Math.abs(spin)) : 0;
-  if (showLevel < target) showLevel = Math.min(target, showLevel + dt / LIGHT_WALL.fadeInSeconds);
-  else showLevel = Math.max(target, showLevel - dt / LIGHT_WALL.fadeOutSeconds);
-
-  // SPAWN WINDOWS for the Y2K stickers: the time spans in which you were spinning.
-  // A sticker may only be born inside one of them, so after you stop, the stickers
-  // already showing finish fading and no new ones appear. We keep the current
-  // session and the previous one, so stickers from a spin you just stopped still
-  // fade out naturally if you start spinning again right away.
-  if (spinning && !wasSpinning) {
-    previousSpinWindow = [...currentSpinWindow];
-    currentSpinWindow = [time, time];
+  // While spinning it rises toward where your speed says it should be (1 near
+  // full speed) and NEVER falls, so nothing fades while you spin. Once you stop,
+  // it drains to 0. It moves at a fixed, slow rate: fadeInSeconds to fill up,
+  // fadeOutSeconds to drain. Each triangle (and each graffiti sticker) lights up when
+  // showLevel passes its own random threshold, so stopping can only turn things
+  // off, never on.
+  if (spinning) {
+    const target = smoothstep(0.15, 1.5, Math.abs(spin));
+    showLevel = Math.max(showLevel, Math.min(target, showLevel + dt / LIGHT_WALL.fadeInSeconds));
+  } else if (fading) {
+    showLevel = Math.max(0, showLevel - dt / LIGHT_WALL.fadeOutSeconds);
   }
-  if (spinning) currentSpinWindow[1] = time; // the window stays open while you spin
-  wasSpinning = spinning;
 
   // --- 1. The light-show wall, behind everything ---
   drawRippleWall(view, projection, time);
@@ -523,9 +538,7 @@ function render(timeMs) {
   // Away from the pole: hide the spin arrows, relabel ▲ / ▼ as walking.
   document.getElementById('pad').classList.toggle('away', poleCamera.mode !== 'holding');
 
-  const degrees = ((poleCamera.angle * 180 / Math.PI) % 360 + 360) % 360;
-  setStatus(`${poleCamera.mode} · angle ${degrees.toFixed(0)}° · eye height ${poleCamera.height.toFixed(2)} m · ` +
-            `distance ${poleCamera.distance.toFixed(2)} m · spin ${poleCamera.spinVelocity.toFixed(2)} rad/s`);
+  setStatus(poleCamera);
 
   requestAnimationFrame(render);
 }

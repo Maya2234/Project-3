@@ -7,8 +7,9 @@
 // picked with the radio buttons on the page. On our wall, triangles alternate
 // point-up / point-down, so the two rules form a checkerboard.
 //
-// Rule 8 (Y2K) ignores the triangles: it covers the whole wall with stars and
-// chunky asterisks that pop up at random, overlap, and fade.
+// Rule 8 (Y2K graffiti) ignores the triangles: it covers the whole wall with stars and
+// chunky asterisks that keep fading in while you spin, until the wall is fully
+// covered, then fade once you stop.
 //
 // On top: optional glowing edges, and the random per-triangle fade that makes the
 // wall appear only while you spin.
@@ -29,7 +30,12 @@ uniform float uRipplePhase;  // how far the ripples have traveled (rule 5; faste
 uniform float uShowLevel;    // 0 = dark .. 1 = all lit; rises slowly while you spin, drains after
 uniform bool uGlowEdges;     // add glowing white edges on top of rules 0-7
 uniform float uCircumference; // meters around the wall (rule 8 works in meters)
-uniform vec4 uSpawnWindows;   // rule 8: when you were spinning. xy = current spin (start, end), zw = previous
+uniform float uSpinTime;      // rule 8: seconds spent spinning since the wall was last dark
+uniform float uGraffitiLevel;      // rule 8: 1 while spinning, drains to 0 after you stop (the fade-out)
+uniform float uFillSeconds;   // rule 8: seconds of spinning until the wall is completely covered
+uniform float uLayoutSeed;    // rule 8: changes each time a spin starts from a dark wall = new arrangement
+
+const float GRAFFITI_FADE_IN_SECONDS = 3.5; // how long each graffiti element takes to fade in
 
 out vec4 fragColor;
 
@@ -122,8 +128,10 @@ vec3 interpolate(int mode, vec3 b, vec3 c0, vec3 c1, vec3 c2) {
 }
 
 // =============================================================================
-// RULE 8 - Y2K: hot pink and yellow stars and chunky asterisks that pop up at
-// random spots on the wall, overlap each other, then fade away.
+// RULE 8 - Y2K GRAFFITI: hot pink and yellow stars and chunky asterisks of many sizes
+// keep fading in at random spots while you spin and pile up on top of each other,
+// while a pink wallpaper fills in behind them until no black is left. Everything
+// stays as long as you keep spinning, and fades away once you stop.
 // =============================================================================
 const vec3 HOT_PINK = vec3(1.0, 0.08, 0.58);
 const vec3 YELLOW   = vec3(1.0, 0.93, 0.12);
@@ -179,95 +187,159 @@ float sdChunkyAsterisk(vec2 p, float size) {
   return d;
 }
 
-// 1 inside a shape, 0 outside, with a soft 1-pixel edge. fwidth = how much d
-// changes across one pixel, so the edge stays crisp at any distance.
-float fill(float d) {
-  return 1.0 - smoothstep(-fwidth(d), fwidth(d), d);
+// How big one screen pixel is on the wall, in meters. Set ONCE at the top of
+// graffiti(), before any if/return.
+//
+// Why not just call fwidth() wherever we need it? The GPU computes fwidth() by
+// comparing each pixel with its neighbors in a 2x2 block. That only works if
+// all four pixels run the same code. Inside sticker() pixels take different
+// branches (an early return here, a skipped sticker there), so fwidth() there
+// returned garbage, which showed up as thin dotted dark lines along the
+// triangle edges. Measuring once, while every pixel still runs the same code,
+// avoids that.
+float pixelMeters = 0.0;
+
+// 1 inside a shape, 0 outside, with a soft one-pixel edge so it isn't jagged.
+// d is the shape's signed distance in its own units, where 1 unit = `unitMeters`
+// on the wall; dividing turns the pixel size into those units.
+float fill(float d, float unitMeters) {
+  float edge = pixelMeters / unitMeters;
+  return 1.0 - smoothstep(-edge, edge, d);
 }
 
-// One LAYER of stickers. The wall is cut into square cells; each cell holds at
-// most one sticker at a time. Each sticker lives through a cycle: pop in, stay,
-// fade out, then nothing for a while. Every new cycle re-rolls its random
-// choices (star or asterisk, color, size, spot, tilt), so stickers keep showing
-// up somewhere new.
+// How visible a graffiti element is right now (0..1), given:
+//   arrival  - seconds of spinning after which it starts to fade in
+//   outRoll  - its random place in the fade-out order (0..1)
+// While you spin, uSpinTime keeps counting up, so elements keep arriving one by
+// one and STAY. After you stop, uGraffitiLevel drains from 1 to 0, and each element
+// fades out when it drops below its own random threshold: an irregular fade-out.
+float graffitiVisibility(float arrival, float outRoll) {
+  float fadeIn  = smoothstep(arrival, arrival + GRAFFITI_FADE_IN_SECONDS, uSpinTime);
+  float fadeOut = smoothstep(outRoll, outRoll + 0.15, uGraffitiLevel * 1.15);
+  return fadeIn * fadeOut;
+}
+
+// One sticker: the one belonging to grid cell `cell` of layer `layer`.
+// `fromCenter` = this pixel's offset from that cell's center, in meters.
+//
+// A sticker's random choices (is there one at all, when it arrives, star or
+// asterisk, color, size, spot) come from hashing its cell, its layer and the
+// layout number, so they stay the SAME for the whole spin. A new spin (from a
+// dark wall) gets a new layout number, so the arrangement is different every time.
 //
 // Returns the sticker's color (rgb) and how much it covers this pixel (a).
-vec4 stickerLayer(vec2 P, float approxCellSize, float layer) {
-  // Make the cells fit around the ring a WHOLE number of times, so there is no
-  // half-cell (and no visible seam) where the wall closes on itself.
-  float cellsAround = max(1.0, floor(uCircumference / approxCellSize + 0.5));
-  float cellSize = uCircumference / cellsAround;
+vec4 sticker(vec2 cell, vec2 fromCenter, float cellSize, float layer,
+             float keepChance, float sizeMin, float sizeMax) {
+  vec2 key = cell + vec2(layer * 17.31, uLayoutSeed * 3.7);
 
-  vec2 cell = floor(P / cellSize);
-  cell.x = mod(cell.x, cellsAround);           // same cell on both sides of the seam
-  vec2 fromCenter = P - (floor(P / cellSize) + 0.5) * cellSize; // meters from the cell's center
+  // Not every cell gets a sticker, so the layers don't turn into solid paint.
+  if (hash(key + 0.5) > keepChance) return vec4(0.0);
 
-  // Each cell gets its own rhythm, so stickers don't all blink in sync.
-  float seed = hash(cell + layer * 17.31);
-  float period = 2.5 + 3.5 * seed;             // seconds per cycle
-  float cycleTime = uTime / period + seed * 7.0;
-  float cycle = floor(cycleTime);              // which cycle we're in (changes the dice)
-  float phase = fract(cycleTime);              // 0..1 through this cycle
+  float rollArrive = hash(key + vec2(1.3, 7.1));  // WHEN it arrives
+  float rollOut    = hash(key + vec2(3.8, 0.6));  // when it leaves after you stop
+  float rollShape  = hash(key + vec2(2.9, 3.3));
+  float rollColor  = hash(key.yx + vec2(5.1, 1.7));
+  float rollSize   = hash(key + vec2(8.3, 4.4));
+  float rollX      = hash(key.yx + vec2(6.7, 9.2));
+  float rollY      = hash(key + vec2(4.6, 2.5));
 
-  // Only stickers BORN WHILE SPINNING may show. This cycle started at the time
-  // where cycleTime was a whole number: uTime / period + seed * 7 = cycle.
-  // If that birth time isn't inside a spin window, this sticker never appears,
-  // so once you stop, the stickers already out finish fading and nothing new pops up.
-  float bornAt = (cycle - seed * 7.0) * period;
-  bool bornWhileSpinning =
-      (bornAt >= uSpawnWindows.x && bornAt <= uSpawnWindows.y) ||
-      (bornAt >= uSpawnWindows.z && bornAt <= uSpawnWindows.w);
-  if (!bornWhileSpinning) return vec4(0.0);
-
-  // Fresh dice for this cycle.
-  float rollShow  = hash(cell + vec2(cycle * 3.1, layer + 1.0));
-  float rollShape = hash(cell + vec2(layer + 2.0, cycle * 5.7));
-  float rollColor = hash(cell.yx + vec2(cycle * 1.3, layer * 2.3));
-  float rollX     = hash(cell + vec2(cycle * 7.9 + 9.0, layer + 4.0));
-  float rollY     = hash(cell.yx + vec2(layer + 6.0, cycle * 2.9));
-
-  // Life of a sticker: pop in (0 - 0.08), stay, fade out (0.5 - 0.75), gone.
-  float appear = smoothstep(0.0, 0.08, phase);
-  float vanish = 1.0 - smoothstep(0.5, 0.75, phase);
-  // How many stickers show depends on the show level: each sticker has a random
-  // threshold, and appears once the show level passes it. So spinning slowly
-  // fills the wall up, and stopping slowly empties it.
-  float allowed = smoothstep(rollShow, rollShow + 0.15, uShowLevel * 1.15);
-  float opacity = appear * vanish * allowed;
+  // Arrival times are spread evenly over the whole fill-up time, so new
+  // stickers keep fading in for as long as you spin.
+  float opacity = graffitiVisibility(rollArrive * uFillSeconds, rollOut);
   if (opacity <= 0.001) return vec4(0.0);
 
-  // Size and spot inside the cell (kept inside, so shapes are never cut off).
-  float radius = cellSize * (0.2 + 0.2 * rollX);
-  vec2 offset = (vec2(rollX, rollY) * 2.0 - 1.0) * (0.5 * cellSize - radius) * 0.9;
-
-  // "Pop": grow from nothing, overshoot a little, settle (sin bump while appearing).
-  float scale = appear * (1.0 + 0.3 * sin(appear * PI));
-  vec2 p = (fromCenter - offset) / (radius * max(scale, 0.001)); // shape space: size 1
-  p = rotate2D((rollColor - 0.5) * 1.2 + uTime * 0.5 * (rollShape - 0.5)) * p; // tilt + slow turn
+  // Size and spot. Stickers may be BIGGER than their cell and hang over the
+  // edge; stickerLayer() checks the neighboring cells too, so they aren't cut off.
+  // Shapes stay upright: no rotation.
+  float radius = cellSize * mix(sizeMin, sizeMax, rollSize);
+  vec2 offset = (vec2(rollX, rollY) - 0.5) * cellSize * 0.6;
+  vec2 p = (fromCenter - offset) / radius;        // shape space: size 1
 
   float d = rollShape < 0.55 ? sdStar5(p, 1.0, 0.45) : sdChunkyAsterisk(p, 0.95);
 
   // Colors: a fill plus an outline in a contrasting color, like a sticker.
   vec3 fillColor    = rollColor < 0.45 ? HOT_PINK : (rollColor < 0.85 ? YELLOW : BLUSH);
   vec3 outlineColor = rollColor < 0.45 ? YELLOW : HOT_PINK;
-  float body = fill(d);
-  float withOutline = fill(d - 0.12);          // the shape grown by 0.12 = shape + outline
+  float body = fill(d, radius);                // shape units: 1 = the sticker's radius
+  float withOutline = fill(d - 0.12, radius);  // the shape grown by 0.12 = shape + outline
   vec3 color = mix(outlineColor, fillColor, body);
   return vec4(color, withOutline * opacity);
 }
 
-vec3 y2k() {
+// One LAYER of stickers. The wall is cut into square cells, each with at most one
+// sticker. A sticker can be bigger than its cell, so for each pixel we check its
+// own cell AND the 8 cells around it, and paint any of their stickers that reach here.
+vec4 stickerLayer(vec2 P, float approxCellSize, float layer,
+                  float keepChance, float sizeMin, float sizeMax) {
+  // Make the cells fit around the ring a WHOLE number of times, so there is no
+  // half-cell (and no visible seam) where the wall closes on itself.
+  float cellsAround = max(1.0, floor(uCircumference / approxCellSize + 0.5));
+  float cellSize = uCircumference / cellsAround;
+  vec2 baseCell = floor(P / cellSize);
+
+  vec4 result = vec4(0.0);
+  for (int dy = -1; dy <= 1; dy++) {
+    for (int dx = -1; dx <= 1; dx++) {
+      vec2 cell = baseCell + vec2(dx, dy);
+      vec2 fromCenter = P - (cell + 0.5) * cellSize;   // meters from that cell's center
+      cell.x = mod(cell.x, cellsAround);               // same cell on both sides of the seam
+      vec4 s = sticker(cell, fromCenter, cellSize, layer, keepChance, sizeMin, sizeMax);
+      result.rgb = mix(result.rgb, s.rgb, s.a);        // paint over what's there
+      result.a = max(result.a, s.a);
+    }
+  }
+  return result;
+}
+
+// The WALLPAPER: square tiles that fade in one by one in the second half of the
+// fill-up time, each a solid color with a star in the middle. Once every tile
+// has arrived, no black background is left: the wall is completely covered.
+vec4 wallpaper(vec2 P) {
+  float approxTile = 1.25;                     // meters
+  float tilesAround = max(1.0, floor(uCircumference / approxTile + 0.5));
+  float tile = uCircumference / tilesAround;   // whole number of tiles around: no seam
+
+  vec2 cell = floor(P / tile);
+  vec2 fromCenter = P - (cell + 0.5) * tile;
+  cell.x = mod(cell.x, tilesAround);
+  vec2 key = cell + vec2(91.7, uLayoutSeed * 3.7);
+
+  // Tiles arrive between 40% and 100% of the fill-up time, in a random order.
+  float arrival = (0.4 + 0.6 * hash(key)) * uFillSeconds;
+  float opacity = graffitiVisibility(arrival, hash(key + 5.3));
+  if (opacity <= 0.001) return vec4(0.0);
+
+  // Checkerboard of hot pink and blush tiles, each with a contrasting star.
+  bool pinkTile = mod(cell.x + cell.y, 2.0) == 0.0;
+  vec3 background = pinkTile ? HOT_PINK : BLUSH;
+  vec3 starColor  = pinkTile ? YELLOW : HOT_PINK;
+  float starSize = tile * 0.32;
+  float star = fill(sdStar5(fromCenter / starSize, 1.0, 0.45), starSize);
+  return vec4(mix(background, starColor, star), opacity);
+}
+
+vec3 graffiti() {
   // This pixel's position on the unrolled wall, in METERS. x is flipped because
   // we look at the ring from the inside, where "around" runs right to left.
   vec2 P = vec2(-vWall.x * uCircumference, vWall.y);
 
-  // Three layers: big stickers at the back, small ones on top. Their cells are
-  // different sizes and shifted, so stickers from different layers overlap.
-  // "Painter's algorithm": paint back to front, each layer covering the last.
+  // Measure the pixel size here, before any branching (see pixelMeters above).
+  // fwidth(P) = how far P moves across one pixel, in x plus in y.
+  pixelMeters = 0.5 * length(fwidth(P));
+
+  // Painted back to front ("painter's algorithm"): the wallpaper at the very
+  // back, then giant stickers, then smaller and smaller ones on top. The sticker
+  // layers' cells are different sizes and shifted, so stickers overlap.
+  //                        position              cell m  layer  keep  min size  max size (x cell)
+  vec4 giant  = stickerLayer(P,                    4.0,   0.0,   0.55, 0.35,     0.6);
+  vec4 big    = stickerLayer(P + vec2(0.9, 0.6),   2.2,   1.0,   0.6,  0.3,      0.55);
+  vec4 medium = stickerLayer(P + vec2(0.7, 0.45),  1.5,   2.0,   0.6,  0.25,     0.5);
+  vec4 small  = stickerLayer(P + vec2(0.31, 1.13), 1.0,   3.0,   0.6,  0.25,     0.45);
+  vec4 paper  = wallpaper(P);
+
   vec3 color = vec3(0.0);                      // black = no light (additive blending)
-  vec4 big    = stickerLayer(P,                     2.2, 0.0);
-  vec4 medium = stickerLayer(P + vec2(0.7, 0.45),   1.5, 1.0);
-  vec4 small  = stickerLayer(P + vec2(0.31, 1.13),  1.0, 2.0);
+  color = mix(color, paper.rgb, paper.a);
+  color = mix(color, giant.rgb, giant.a);
   color = mix(color, big.rgb, big.a);
   color = mix(color, medium.rgb, medium.a);
   color = mix(color, small.rgb, small.a);
@@ -282,10 +354,10 @@ void main() {
   bool isEven = (vTriangle % 2) == 0;
   int mode = isEven ? uModeEven : uModeOdd;
 
-  // Y2K paints the whole wall itself and has its own random fade per sticker,
+  // Graffiti paints the whole wall itself and has its own random fade per sticker,
   // so it skips the triangle edges and the per-triangle fade below.
   if (mode == 8) {
-    fragColor = vec4(y2k(), 1.0);
+    fragColor = vec4(graffiti(), 1.0);
     return;
   }
 

@@ -1,9 +1,7 @@
-// meshes.js — shapes generated in code instead of loaded from a file.
+// meshes.js — every shape and texture in the scene, generated in code.
 //
-// These are PLACEHOLDERS for the Blender models. They return exactly the same
-// shape of data as parseOBJ() in obj-loader.js, so the rest of the program
-// cannot tell the difference, and swapping in a Blender .obj later is a
-// one-line change in the SCENE list in main.js.
+// The solid shapes return their data in one common form, ready to upload to
+// WebGL (see uploadMesh in main.js):
 //
 //   { positions, normals, uvs, indices, hasUVs }
 //
@@ -382,7 +380,7 @@ export function createSolidImage(color) {
  * A checkerboard image drawn on a <canvas>. WebGL accepts a canvas anywhere it
  * accepts an image, so this works with createTexture() from helpers.js.
  *
- * Placeholder textures: a checkerboard makes the UV layout easy to SEE.
+ * Checkerboard textures make the UV layout easy to SEE.
  * Stretched squares = stretched UVs.
  */
 export function createCheckerImage(colorA, colorB, squares = 8, size = 256) {
