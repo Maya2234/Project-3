@@ -1,8 +1,12 @@
 # Project 3
 
 Maya Tomarchio
+
 12/8/26
+
 Computer Graphics
+
+[Live Project](https://maya2234.github.io/Project-3/)
 
 This project simulates a light show activated by spinning a pole where graphics fade into the background and layer on top of one another and fade out when the user stops spinning.
 
