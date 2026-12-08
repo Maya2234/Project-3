@@ -1,13 +1,12 @@
 # Project 3: Pole — a first-person light show
 
-> **TODO (before submitting):** add your name, the course number and the date here.
+Maya Tomarchio
+12/8/26
+Computer Graphics
 
-You are a performer on a small round stage, holding a chrome pole. Spin, and a wall
-of light fades in all around you; climb, step away, come back. Stop spinning, and
-the show slowly fades back to darkness.
+This project simulates a light show activated by spinning a pole where graphics fade into the background and layer on top of one another and fade out when the user stops spinning.
 
-Built with **JavaScript + WebGL2 only** (no three.js or other graphics frameworks).
-The only library is [gl-matrix](https://glmatrix.net/) for vector and matrix math.
+The only library used is [gl-matrix](https://glmatrix.net/) for vector and matrix math.
 
 **Contents:** [1. Design](#1-design) · [2. Implementation](#2-implementation) ·
 [3. Computer graphics principles](#3-computer-graphics-principles) ·
@@ -245,9 +244,6 @@ The Y2K stars and asterisks are drawn with math, not images
 
 ## 4. Screenshots and video
 
-> **TODO:** capture these and save them in `docs/images/`, then replace each line with
-> `![description](docs/images/file-name.png)`.
-
 - [ ] The starting view: the pole straight ahead, the stage below
 - [ ] Mid-spin, with the light wall fading in triangle by triangle
 - [ ] Ripple (rule 5) on both even and odd triangles
@@ -257,23 +253,10 @@ The Y2K stars and asterisks are drawn with math, not images
 - [ ] The floor base (walk away from the pole to see it)
 - [ ] "Debug: outside view" showing the whole scene from outside
 
-**Video:** TODO: record a 1–2 minute walkthrough (for example with the Windows Game
-Bar, Win + Alt + R) and link it here.
+**Video:**
 
 ---
 
-## 5. Presentation
-
-> **TODO:** turn this into your in-class talk.
-
-1. **The idea** (show the sketches): you are the performer; spinning drives the show.
-2. **Live demo:** spin, watch the wall fade in; climb; walk away and back; switch rules.
-3. **One principle up close:** the spin illusion (camera orbit + pole rotation), with
-   the outside debug view.
-4. **The light wall:** barycentric coordinates, flat varyings, even/odd rules.
-5. **What's next:** music and dizziness.
-
----
 
 ## Running it
 
@@ -285,10 +268,6 @@ npx http-server -c-1 -p 8000     # needs Node; -c-1 turns off caching. Then open
 npm start                        # same as the npx line
 python -m http.server 8000       # no caching control: hard-reload after edits
 ```
-
-VS Code's Live Server extension also works (right-click `index.html` → Open with Live
-Server). After editing a shader, reload the page; if nothing changes, hard reload
-(Ctrl+Shift+R).
 
 ### Controls
 
@@ -302,22 +281,9 @@ Server). After editing a shader, reload the page; if nothing changes, hard reloa
 | Glowing edges | White triangle outlines (rules 0–7) |
 | Debug: outside view | See the scene from outside (drag to orbit, wheel to zoom) |
 
-### Troubleshooting
-
-- **A red error box appears:** read it first; it usually names the file or shader line
-  at fault. More detail is in the browser console (F12).
-- **"Could not fetch …":** the page was opened as `file://`. Use a local server.
-
 ---
 
-## Credits
+## AI use
 
-- **Course Project 3 starter:** `helpers.js`, `obj-loader.js` and the original page structure.
-- **Interpolation rules 0–7:** the course's cube-color-alternatives examples
-  ("Do-it-yourself interpolation" and "Per-triangle rules").
-- **5-point star distance function:** Inigo Quilez ([iquilezles.org](https://iquilezles.org)), MIT license.
-- **gl-matrix:** Brandon Jones and Colin MacKenzie IV, MIT license (see the header of `lib/gl-matrix-min.js`).
-- **Sketches:** my own (`docs/images/`).
+- I used claude code to help me reinforce and implement course concepts used for this project
 
-> **TODO:** if your course asks you to disclose tools you used (including AI assistants),
-> add that here.
