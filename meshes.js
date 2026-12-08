@@ -366,6 +366,30 @@ function hsvToRgb(h, s, v) {
   return [f(5), f(3), f(1)];
 }
 
+/**
+ * A solid color with fine random speckle, for coated surfaces.
+ *   Powder coat: visible "orange peel" speckle (the sprayed-on, baked coating).
+ *   Silicone:    very faint speckle (a smooth, soft, rubbery surface).
+ * `strength` is how far each speck may lighten or darken the color (0..1).
+ */
+export function createSpeckleImage(color, strength, width = 128, height = 512) {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = color;
+  ctx.fillRect(0, 0, width, height);
+
+  let seed = 777; // seeded, so it looks the same on every reload
+  const random = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+  for (let i = 0; i < width * height * 0.35; i++) {
+    const shade = random() < 0.5 ? 0 : 255;          // darker or lighter speck
+    ctx.fillStyle = `rgba(${shade}, ${shade}, ${shade}, ${random() * strength})`;
+    ctx.fillRect(random() * width, random() * height, 1.5, 1.5);
+  }
+  return canvas;
+}
+
 /** A tiny image filled with one color, for objects that don't need a texture pattern. */
 export function createSolidImage(color) {
   const canvas = document.createElement('canvas');

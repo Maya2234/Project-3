@@ -10,6 +10,7 @@ import {
 } from './helpers.js';
 import {
   createCylinder, createLathe, arc, createCheckerImage, createSolidImage, createBrushedMetalImage,
+  createSpeckleImage,
   createTriangleWall,
 } from './meshes.js';
 import { PoleCamera } from './pole-camera.js';
@@ -48,10 +49,31 @@ const BASE_PROFILE = [
 //   shininess:    the Blinn-Phong exponent: higher = smaller, sharper highlight (more polished)
 //   reflectivity: how much of the surroundings the surface mirrors (Fresnel decides
 //                 the rest: non-metals only reflect strongly at glancing angles)
+//   roughness:    0 = mirror-sharp reflections; higher = blurrier, more matte (optional)
 const MATERIALS = {
   wood:   { metallic: 0.0, specular: 0.15, shininess: 16,  reflectivity: 0.6 },
+  // Polished metal: a perfect mirror. Small, razor-sharp highlights; all its
+  // color comes from what it reflects.
   chrome: { metallic: 1.0, specular: 1.0,  shininess: 300, reflectivity: 1.0 },
+  // Powder coat: a glossy colored coating on a metal pole. It sits between
+  // chrome and paint: half metallic, so it still mirrors the room (tinted
+  // pink) while keeping some solid diffuse color; its reflections are BLURRED
+  // (roughness) and its highlight is softer than chrome's, which is what reads
+  // as "chrome, but a bit matte".
+  powderCoat: { metallic: 0.55, specular: 1.0, shininess: 90, reflectivity: 1.0, roughness: 0.12 },
+  // Silicone: soft, grippy rubber. Almost all diffuse; a very low shininess
+  // spreads the faint highlight into a wide, dull sheen. Barely reflects.
+  silicone: { metallic: 0.0, specular: 0.35, shininess: 6, reflectivity: 0.08 },
 };
+
+// The pole finishes you can pick in the panel: a material (how it reacts to
+// light) plus a texture (its base color and surface detail).
+const POLE_FINISHES = {
+  chrome:     { label: 'Chrome',      material: MATERIALS.chrome,     texture: () => createBrushedMetalImage() },
+  powderCoat: { label: 'Powder coat', material: MATERIALS.powderCoat, texture: () => createSpeckleImage('#ff3fa4', 0.04) },
+  silicone:   { label: 'Silicone',    material: MATERIALS.silicone,   texture: () => createSpeckleImage('#2b2430', 0.08) },
+};
+const DEFAULT_POLE_FINISH = 'chrome';
 
 const SCENE = [
   {
@@ -123,8 +145,7 @@ const LIGHT_WALL = {
   extraRingsPerRadian: 0.6, // added speed per rad/s of spin: full spin (2.5 rad/s) ≈ 2.3 rings/s
   fadeInSeconds: 4.0,       // how long the show takes to fully light up once you spin
   fadeOutSeconds: 6.0,      // how long it takes to go fully dark after you stop
-  holdAfterStopSeconds: 2.0, // after you let go, everything stays this long before fading starts
-  graffitiFillSeconds: 30.0,     // Graffiti: seconds of spinning until the wall is completely covered
+  graffitiFillSeconds: 30.0, // Graffiti: seconds of spinning until the wall is completely covered
 };
 
 // The interpolation rules in ripple.frag, in order (the number is the mode).
@@ -165,7 +186,6 @@ let wall;               // { vao, vertexCount }
 let ripplePhase = 0;    // how far the ripples have traveled; advanced by spinning (see render)
 let showLevel = 0;      // 0 = dark, 1 = every triangle lit; follows your spin SLOWLY (see render)
 let spinning = false;   // a spin arrow is held while on the pole (see render)
-let stillSeconds = 0;   // seconds since you last spun (0 while spinning)
 let layoutSeed = 0;     // graffiti arrangement number (fixed: every spin builds on the same wall)
 let graffitiSpinTime = 0;    // Graffiti: seconds spent spinning since the wall was last dark
 let graffitiLevel = 0;       // Graffiti: 1 while spinning, drains to 0 after you stop (its fade-out)
@@ -198,7 +218,7 @@ async function main() {
     'uModel', 'uView', 'uProjection', 'uNormalMatrix',
     'uTexture', 'uHasTexture', 'uFallbackColor', 'uTime',
     'uLightPositions', 'uLightColors', 'uAmbient', 'uCameraPosition',
-    'uMetallic', 'uSpecular', 'uShininess', 'uReflectivity',
+    'uMetallic', 'uSpecular', 'uShininess', 'uReflectivity', 'uRoughness',
   ]);
 
   wallProgram = createProgram(gl, wallVertexSource, wallFragmentSource);
@@ -215,6 +235,12 @@ async function main() {
 
   // Build every scene object (all generated in code, so nothing to download).
   objects = SCENE.map(buildSceneObject);
+
+  // Upload a texture for every pole finish now, so switching is instant.
+  for (const finish of Object.values(POLE_FINISHES)) {
+    finish.gpuTexture = createTexture(gl, finish.texture());
+  }
+  setPoleFinish(DEFAULT_POLE_FINISH);
 
   setUpControls();
   requestAnimationFrame(render);
@@ -272,6 +298,19 @@ function uploadMesh(mesh, image) {
 // -----------------------------------------------------------------------------
 // Controls: keyboard arrows and the on-screen arrow pad do the same thing.
 // -----------------------------------------------------------------------------
+
+/**
+ * Give the pole a different finish. Only two things change: the MATERIAL
+ * numbers sent to basic.frag (how it reacts to light) and the TEXTURE (its
+ * base color). The mesh and the lighting code stay exactly the same, which
+ * shows how much of a surface's look comes from its material alone.
+ */
+function setPoleFinish(name) {
+  const finish = POLE_FINISHES[name];
+  const pole = objects.find((obj) => obj.name === 'pole');
+  pole.material = finish.material;
+  pole.texture = finish.gpuTexture;
+}
 
 function setUpControls() {
   const held = { left: false, right: false, up: false, down: false };
@@ -335,6 +374,21 @@ function setUpControls() {
       row.insertCell().append(radio);
     }
   });
+
+  // Pole finish: one radio button per entry in POLE_FINISHES.
+  const finishList = document.getElementById('pole-finish');
+  for (const [name, finish] of Object.entries(POLE_FINISHES)) {
+    const label = document.createElement('label');
+    label.className = 'toggle';
+    const radio = document.createElement('input');
+    radio.type = 'radio';
+    radio.name = 'pole-finish';
+    radio.value = name;
+    radio.checked = name === DEFAULT_POLE_FINISH;
+    radio.addEventListener('change', () => { setPoleFinish(name); radio.blur(); });
+    label.append(radio, finish.label);
+    finishList.append(label);
+  }
 
   const orbitToggle = document.getElementById('debug-orbit');
   orbitToggle.addEventListener('change', () => { useOrbitCamera = orbitToggle.checked; });
@@ -456,21 +510,16 @@ function render(timeMs) {
 
   // Spinning again never restarts the show: the graffiti arrangement and its spin
   // clock carry over from every earlier spin, so whatever you've built up comes
-  // back and keeps growing.
-  //
-  // FADING WAITS A MOMENT: after you let go, everything holds for
-  // holdAfterStopSeconds before it starts to fade. So tapping the spin button
-  // again and again doesn't strip graphics away between taps.
-  stillSeconds = spinning ? 0 : stillSeconds + dt;
-  const fading = stillSeconds > LIGHT_WALL.holdAfterStopSeconds;
+  // back and keeps growing. The fade starts the moment you let go of spin, while
+  // the pole is still gliding to a stop.
 
   // Graffiti timing: the spin clock only runs while you spin, so stickers keep
   // arriving for as long as you keep going. graffitiLevel is the fade-out: it comes
-  // back up within half a second when you spin, and drains once fading starts.
+  // back up within half a second when you spin, and drains as soon as you stop.
   if (spinning) {
     graffitiSpinTime += dt;
     graffitiLevel = Math.min(1, graffitiLevel + dt / 0.5);
-  } else if (fading) {
+  } else {
     graffitiLevel = Math.max(0, graffitiLevel - dt / LIGHT_WALL.fadeOutSeconds);
   }
 
@@ -484,7 +533,7 @@ function render(timeMs) {
   if (spinning) {
     const target = smoothstep(0.15, 1.5, Math.abs(spin));
     showLevel = Math.max(showLevel, Math.min(target, showLevel + dt / LIGHT_WALL.fadeInSeconds));
-  } else if (fading) {
+  } else {
     showLevel = Math.max(0, showLevel - dt / LIGHT_WALL.fadeOutSeconds);
   }
 
@@ -529,6 +578,7 @@ function render(timeMs) {
     gl.uniform1f(uniforms.uSpecular, obj.material.specular);
     gl.uniform1f(uniforms.uShininess, obj.material.shininess);
     gl.uniform1f(uniforms.uReflectivity, obj.material.reflectivity);
+    gl.uniform1f(uniforms.uRoughness, obj.material.roughness ?? 0);
 
     gl.bindVertexArray(obj.vao);
     gl.drawElements(gl.TRIANGLES, obj.indexCount, gl.UNSIGNED_INT, 0);

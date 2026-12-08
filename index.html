@@ -62,6 +62,7 @@
     #panel label.toggle { display: flex; align-items: center; gap: 8px; cursor: pointer; }
     #panel label.toggle input { margin: 0; accent-color: var(--pink); cursor: pointer; }
     #panel label.toggle small { color: var(--muted); }
+    #panel .choice-row { display: flex; flex-wrap: wrap; gap: 6px 14px; }
 
     /* Light-show rule table: names on the left, two lined-up radio columns. */
     #mode-table { width: 100%; border-collapse: collapse; }
@@ -137,6 +138,12 @@
         <tbody></tbody>
       </table>
       <label class="toggle after-table"><input type="checkbox" id="glow-edges" checked> Glowing edges <small>(rules 0–7)</small></label>
+    </section>
+
+    <section>
+      <h2>Pole finish</h2>
+      <!-- main.js fills this from POLE_FINISHES. -->
+      <div id="pole-finish" class="choice-row"></div>
     </section>
 
     <section>

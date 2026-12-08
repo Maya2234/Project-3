@@ -27,6 +27,7 @@ uniform float uMetallic;
 uniform float uSpecular;
 uniform float uShininess;
 uniform float uReflectivity;
+uniform float uRoughness;     // 0 = mirror-sharp reflections, higher = blurrier (satin, matte)
 
 out vec4 fragColor;
 
@@ -115,7 +116,26 @@ void main() {
 
   // --- Reflection: mirror the surroundings ---
   vec3 R = reflect(-V, N); // bounce the eye ray off the surface
-  vec3 reflection = environment(R) * fresnel * uReflectivity;
+
+  // GLOSSY (BLURRY) REFLECTIONS: a perfect mirror reflects exactly one direction.
+  // A slightly rough surface (satin paint, brushed metal) is covered in tiny bumps
+  // that each bounce the ray a little differently, so it sees a small cone of
+  // directions mixed together. We fake that by averaging the environment in
+  // several directions around R; uRoughness sets how wide that cone is.
+  vec3 envColor = environment(R);
+  if (uRoughness > 0.0) {
+    // Two directions perpendicular to R, to tilt R around in a ring.
+    vec3 side = normalize(cross(R, abs(R.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
+    vec3 up = cross(side, R);
+    const int SAMPLES = 12;
+    for (int i = 0; i < SAMPLES; i++) {
+      float a = float(i) * 6.2831853 / float(SAMPLES);
+      float spread = uRoughness * (i % 2 == 0 ? 1.0 : 0.5); // two rings: inner and outer
+      envColor += environment(normalize(R + (cos(a) * side + sin(a) * up) * spread));
+    }
+    envColor /= float(SAMPLES + 1);
+  }
+  vec3 reflection = envColor * fresnel * uReflectivity;
 
   // --- Metals have no diffuse color: all their color is in the reflection ---
   vec3 diffuseColor = baseColor * (1.0 - uMetallic);
