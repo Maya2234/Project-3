@@ -29,7 +29,7 @@ The only library used is [gl-matrix](https://glmatrix.net/) for vector and matri
 
 ### Concept
 
-- **You are the character.** The camera is the performer's eyes. The pole always
+- **You are the character.** The camera is the user's pov. The pole always
   stays straight ahead of you, the way it would if you were holding it.
 - **Spinning is the show.** When you spin, you see the room sweep past behind the
   pole, and a wall of light wakes up around you. The faster and longer you spin, the
