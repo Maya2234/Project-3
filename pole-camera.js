@@ -16,13 +16,13 @@
 // Controls (keyboard arrows or the on-screen pad):
 //   ←  / →   spin left / right (hold)
 //   ↑        climb (hold)
-//   ↓        climb down (hold); on the floor, it LEAVES: you let go and walk away
-//            on your own. While away, ↑ is the only control: it walks you back.
+//   ↓        climb down (hold); on the floor, keep holding to let go and WALK away.
+//            While away: hold ↓ to walk farther, hold ↑ to walk back. Reaching
+//            the pole grabs it again. You only move while a key is held.
 //
-// `mode` tracks which of these three situations you are in:
+// `mode` tracks which of these two situations you are in:
 //   'holding'   on the pole: spin and climb
-//   'leaving'   walking away from the pole (automatic)
-//   'returning' walking back to the pole (automatic, after pressing ↑)
+//   'walking'   off the pole, walking on the stage
 
 const { mat4, vec3 } = glMatrix;
 
@@ -56,15 +56,6 @@ export class PoleCamera {
     this.mode = 'holding';
   }
 
-  /**
-   * Turn around and walk back to the pole. Called the moment ↑ is pressed, so
-   * even a quick tap counts (update() only sees keys that are still held at
-   * the next frame).
-   */
-  requestReturn() {
-    if (this.mode === 'leaving') this.mode = 'returning';
-  }
-
   /** Advance the camera by dt seconds. Call once per frame. */
   update(dt) {
     const s = this.s;
@@ -85,24 +76,20 @@ export class PoleCamera {
       this.climbVelocity = easeToward(this.climbVelocity, this.input.climb * s.climbSpeed);
       this.height = Math.min(s.maxEyeHeight, Math.max(s.floorEyeHeight, this.height + this.climbVelocity * dt));
 
-      // Pressing ↓ while standing on the floor means "leave".
+      // Holding ↓ while standing on the floor means "let go and step away".
       const onFloor = this.height <= s.floorEyeHeight + 0.001;
       if (onFloor && this.input.climb < 0) {
-        this.mode = 'leaving';
+        this.mode = 'walking';
         this.climbVelocity = 0;
       }
     } else {
-      // Away from the pole: ↑ is the only control, and it turns you around.
-      if (this.mode === 'leaving' && this.input.climb > 0) this.mode = 'returning';
+      // WALKING: you move only while a key is held, like walking in a game.
+      // ↓ walks away from the pole, ↑ walks back toward it. Let go and you
+      // ease to a stop wherever you are.
+      this.walkVelocity = easeToward(this.walkVelocity, -this.input.climb * s.walkSpeed);
+      this.distance = Math.min(s.leaveDistance, this.distance + this.walkVelocity * dt);
 
-      const direction = this.mode === 'leaving' ? 1 : -1;
-      this.walkVelocity = easeToward(this.walkVelocity, direction * s.walkSpeed);
-      this.distance += this.walkVelocity * dt;
-
-      if (this.distance >= s.leaveDistance) {
-        this.distance = s.leaveDistance;   // walked as far as you go: stand and watch
-      }
-      if (this.mode === 'returning' && this.distance <= s.holdDistance) {
+      if (this.distance <= s.holdDistance) {
         this.distance = s.holdDistance;    // back at the pole: grab it again
         this.walkVelocity = 0;
         this.mode = 'holding';

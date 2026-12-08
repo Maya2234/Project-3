@@ -4,7 +4,7 @@
     {
       "name": "pole",
       "runtimeExecutable": "npx",
-      "runtimeArgs": ["--yes", "http-server", "blink-p3-sample", "-c-1", "-p", "8000"],
+      "runtimeArgs": ["--yes", "http-server", ".", "-c-1", "-p", "8000"],
       "port": 8000
     }
   ]

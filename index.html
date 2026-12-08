@@ -12,6 +12,16 @@
     #panel { position: absolute; top: 12px; left: 12px; padding: 10px 12px; max-width: 300px;
              background: rgba(0, 0, 0, 0.55); border-radius: 6px; }
     #panel .hint { margin-top: 6px; font-size: 12px; color: #bbb; }
+    .show-controls { margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(255, 255, 255, 0.15);
+                     font-size: 12px; }
+    .show-controls label.checkbox { display: flex; align-items: center; gap: 6px; margin-top: 6px; color: #ccc; }
+    #mode-table { margin-top: 4px; border-collapse: collapse; width: 100%; color: #ccc; }
+    #mode-table th { font-weight: 600; color: #fff; padding: 0 6px 2px; }
+    #mode-table th:first-child { padding: 0; }
+    #mode-table td { padding: 1px 0; }
+    #mode-table td:not(:first-child) { text-align: center; width: 44px; } /* radio columns line up */
+    #mode-table input { margin: 0; cursor: pointer; accent-color: #ff2d95; }
+    #mode-table tr:hover td { color: #fff; }
     #status { margin-top: 6px; font-size: 12px; color: #9cf; font-variant-numeric: tabular-nums; }
 
     /* The arrow pad, to the right of the pole like in the sketch. */
@@ -29,12 +39,12 @@
     #pad [data-dir="right"] { grid-area: 2 / 3; }
     #pad [data-dir="down"]  { grid-area: 3 / 2; }
 
-    /* Away from the pole: only the up arrow remains, and it means "return". */
+    /* Away from the pole: no spinning, and ▲ / ▼ walk you back / farther away. */
     #pad i { font-style: normal; }
     #pad .when-away { display: none; }
     #pad.away .when-away { display: inline; }
     #pad.away .when-holding { display: none; }
-    #pad.away [data-dir="left"], #pad.away [data-dir="right"], #pad.away [data-dir="down"] { display: none; }
+    #pad.away [data-dir="left"], #pad.away [data-dir="right"] { display: none; }
 
     #error { position: absolute; inset: 0; margin: auto; width: min(560px, 90%); height: fit-content;
              padding: 16px; background: #5a1d1d; border: 1px solid #c44; border-radius: 6px;
@@ -46,16 +56,28 @@
 
   <div id="panel">
     <strong>Pole</strong>
-    <div class="hint">Arrow keys or the pad: ← → spin · ↑ climb · ↓ climb down, then leave · ↑ return · R reset</div>
+    <div class="hint">Arrow keys or the pad: ← → spin · ↑ climb · ↓ climb down, keep holding to walk away · ↑ walk back · R reset</div>
     <label class="hint"><input type="checkbox" id="debug-orbit"> Debug: outside view (drag to orbit, wheel to zoom)</label>
+
+    <!-- Light-show rules, as in the course's per-triangle rules example.
+         main.js fills this table from RULE_NAMES: one row per rule, one radio
+         button for even triangles and one for odd. render() reads them every frame. -->
+    <div class="show-controls">
+      <strong>Light show</strong>
+      <table id="mode-table">
+        <thead><tr><th></th><th>Even</th><th>Odd</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <label class="checkbox"><input type="checkbox" id="glow-edges" checked> Glowing edges</label>
+    </div>
     <div id="status"></div>
   </div>
 
   <div id="pad">
-    <button type="button" data-dir="up"><span>▲</span><i class="when-holding">climb</i><i class="when-away">return</i></button>
+    <button type="button" data-dir="up"><span>▲</span><i class="when-holding">climb</i><i class="when-away">walk back</i></button>
     <button type="button" data-dir="left"><span>◀</span>spin left</button>
     <button type="button" data-dir="right"><span>▶</span>spin right</button>
-    <button type="button" data-dir="down"><span>▼</span>leave</button>
+    <button type="button" data-dir="down"><span>▼</span><i class="when-holding">leave</i><i class="when-away">walk away</i></button>
   </div>
 
   <div id="error" hidden></div>

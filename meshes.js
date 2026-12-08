@@ -251,6 +251,123 @@ export function createBrushedMetalImage(baseColor = [212, 215, 220], width = 256
   return canvas;
 }
 
+/**
+ * The light-show wall: a ring of triangles all around the stage, like a giant
+ * projection screen. Each triangle gets the data the course's "custom
+ * interpolation" example uses (cube-color-alternatives, example 5):
+ *
+ *   bary              (1,0,0), (0,1,0) or (0,0,1): which corner of its triangle
+ *                     this vertex is. The rasterizer interpolates these, so every
+ *                     pixel learns how close it is to each corner.
+ *   color0/1/2        the colors of ALL THREE corners, stored on every vertex
+ *                     and passed to the fragment shader FLAT (not interpolated),
+ *                     so the fragment shader can mix them however it wants.
+ *
+ * Because each vertex must say which corner it is, triangles cannot share
+ * vertices (a shared corner would be corner 0 of one triangle and corner 2 of
+ * another). So we store 3 separate vertices per triangle and draw with
+ * drawArrays (no index buffer).
+ *
+ * Layout: rows of triangles in a TRIANGULAR LATTICE. Every other row of points
+ * is shifted half a step sideways, so the triangles come out close to
+ * equilateral, alternating point-up and point-down.
+ *
+ *   delay             one random number per triangle: when it lights up as the show fades in
+ *   wall              the vertex's spot on the unrolled wall (laps around, height in m)
+ *
+ * @returns {{positions, barys, colors0, colors1, colors2, delays, walls, vertexCount, circumference}}
+ */
+export function createTriangleWall({ radius, bottom, rows, columns }) {
+  const step = (Math.PI * 2 * radius) / columns; // width of one triangle, in meters
+  const rowHeight = step * 0.866;                // height of an equilateral triangle: √3/2 · width
+
+  // Lattice point (row r, column i). Odd rows shift by half a column.
+  const angleOf = (r, i) => ((i + 0.5 * (r % 2)) / columns) * Math.PI * 2;
+  const pointAt = (r, i) => {
+    const a = angleOf(r, i);
+    return [Math.sin(a) * radius, bottom + r * rowHeight, Math.cos(a) * radius];
+  };
+  // Each lattice point gets one color, so neighboring triangles agree at shared
+  // corners. Hue goes around the color wheel twice around the room, shifted per row.
+  const colorAt = (r, i) => hsvToRgb((angleOf(r, i) / Math.PI + r * 0.13) % 1, 0.85, 1.0);
+
+  // List the triangles as three lattice points each.
+  const triangles = [];
+  for (let r = 0; r < rows; r++) {
+    for (let i = 0; i < columns; i++) {
+      // L = this row, U = the row above. Column `columns` lands on the same spot
+      // as column 0, so the ring closes up by itself.
+      const L0 = [r, i], L1 = [r, i + 1], U0 = [r + 1, i], U1 = [r + 1, i + 1];
+      if (r % 2 === 0) {
+        // Upper row is shifted right: U0 sits between L0 and L1.
+        triangles.push([L0, L1, U0], [L1, U1, U0]);
+      } else {
+        // This row is shifted right: L0 sits between U0 and U1.
+        triangles.push([L0, U1, U0], [L0, L1, U1]);
+      }
+    }
+  }
+
+  const positions = [];
+  const barys = [];
+  const colors0 = [];
+  const colors1 = [];
+  const colors2 = [];
+  const delays = [];
+  const walls = [];
+  const CORNER_BARY = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+
+  // Seeded random numbers: the same "random" pattern every time you reload.
+  let seed = 2026;
+  const random = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+
+  for (const corners of triangles) {
+    const cornerColors = corners.map(([r, i]) => colorAt(r, i));
+    // DELAY: one random number per TRIANGLE (0..1), stored on all three of its
+    // vertices. It decides when this triangle lights up as the show fades in:
+    // low delay = early, high delay = late. Random = an irregular pattern.
+    const delay = random();
+    // WALL COORDINATES: a flat 2D map of the wall, like unrolling the ring into
+    // a long poster. x = how far around (0..1 = one full lap), y = height in meters.
+    // These are basically UV coordinates for the whole wall. They're computed from
+    // the lattice (not from the 3D point), so x keeps growing past 1 across the
+    // seam instead of jumping back to 0 in the middle of a triangle.
+    const wallOf = ([r, i]) => [angleOf(r, i) / (Math.PI * 2), bottom + r * rowHeight];
+    const cornerWalls = corners.map(wallOf);
+
+    corners.forEach(([r, i], k) => {
+      positions.push(...pointAt(r, i));
+      walls.push(...cornerWalls[k]);
+      delays.push(delay);
+      barys.push(...CORNER_BARY[k]);   // "I am corner k"
+      colors0.push(...cornerColors[0]); // every vertex carries all three corner colors
+      colors1.push(...cornerColors[1]);
+      colors2.push(...cornerColors[2]);
+    });
+  }
+
+  return {
+    positions: new Float32Array(positions),
+    barys: new Float32Array(barys),
+    colors0: new Float32Array(colors0),
+    colors1: new Float32Array(colors1),
+    colors2: new Float32Array(colors2),
+    delays: new Float32Array(delays),
+    walls: new Float32Array(walls),
+    vertexCount: positions.length / 3,
+    circumference: Math.PI * 2 * radius, // meters around the wall
+  };
+}
+
+/** Hue/saturation/value (each 0..1) to [r, g, b] (each 0..1). */
+function hsvToRgb(h, s, v) {
+  const f = (n) => {
+    const k = (n + h * 6) % 6;
+    return v - v * s * Math.max(0, Math.min(k, 4 - k, 1));
+  };
+  return [f(5), f(3), f(1)];
+}
+
 /** A tiny image filled with one color, for objects that don't need a texture pattern. */
 export function createSolidImage(color) {
   const canvas = document.createElement('canvas');

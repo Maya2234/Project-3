@@ -11,6 +11,7 @@ import {
 } from './helpers.js';
 import {
   createCylinder, createLathe, arc, createCheckerImage, createSolidImage, createBrushedMetalImage,
+  createTriangleWall,
 } from './meshes.js';
 import { PoleCamera } from './pole-camera.js';
 
@@ -111,6 +112,38 @@ const FOLLOW_SPOT = {
   height: 4.2,             // meters above the floor
   angleOffset: 0.35,       // radians: a little to your right, so its highlight isn't dead center
 };
+// The light-show wall: a ring of triangles around the stage (see createTriangleWall).
+const LIGHT_WALL = {
+  radius: 6.0,          // meters from the pole
+  // The wall reaches far BELOW the stage, so wherever you look (even down past
+  // the stage edge) you see the show, not a hard line where the wall ends.
+  // From 1.9 m eye height, looking down at most 52° (22° head tilt + 30° half
+  // the field of view), you'd see 7.7 m below eye level at 6 m away.
+  bottom: -7.0,         // meters: well below the stage
+  rows: 7,              // rows of triangles stacked up (~1.6 m each): -7 m up to about +4.4 m
+  columns: 20,          // triangles around (per row, per orientation): ~1.9 m wide each
+  baseRingsPerSecond: 0.8,  // ripple speed when barely spinning (rings flowing inward per second)
+  extraRingsPerRadian: 0.6, // added speed per rad/s of spin: full spin (2.5 rad/s) ≈ 2.3 rings/s
+  fadeInSeconds: 4.0,       // how long the show takes to fully light up once you spin
+  fadeOutSeconds: 6.0,      // how long it takes to go fully dark after you stop
+};
+
+// The interpolation rules in ripple.frag, in order (the number is the mode).
+// Same rules and numbering as the course's cube-color-alternatives examples.
+const RULE_NAMES = [
+  'Linear',
+  'Nearest vertex',
+  'Sharpened',
+  'Bands',
+  'Wireframe',
+  'Ripple',
+  'Growing territory',
+  'Growing wireframe',
+  'Y2K',
+];
+const DEFAULT_MODE_EVEN = 8; // Y2K
+const DEFAULT_MODE_ODD = 8;  // Y2K
+
 const AMBIENT = 0.12; // a little light everywhere, so shadowed sides aren't pitch black
 
 /** World position of the follow spot: same idea as the camera, an orbit at your angle. */
@@ -127,8 +160,15 @@ const TIME_WRAP_SECONDS = 1000; // see the starter's note: keeps uTime precise
 let gl;
 let program;            // draws the scene objects (basic.vert + basic.frag)
 let uniforms;
-let backgroundProgram;  // draws the light show behind everything (background.vert + background.frag)
-let backgroundUniforms;
+let wallProgram;        // draws the light-show wall (ripple.vert + ripple.frag)
+let wallUniforms;
+let wall;               // { vao, vertexCount }
+let ripplePhase = 0;    // how far the ripples have traveled; advanced by spinning (see render)
+let showLevel = 0;      // 0 = dark, 1 = every triangle lit; follows your spin SLOWLY (see render)
+// Spin windows: [start, end] times (seconds) of the current and previous spin. See render().
+let wasSpinning = false;
+let currentSpinWindow = [-1e6, -1e6];
+let previousSpinWindow = [-1e6, -1e6];
 let poleCamera;      // first-person camera (the real experience)
 let orbitCamera;     // free camera for debugging: look at the scene from outside
 let useOrbitCamera = false;
@@ -145,32 +185,29 @@ async function main() {
   gl = getWebGL2Context(canvas);
   gl.enable(gl.DEPTH_TEST);
 
-  const [vertexSource, fragmentSource, bgVertexSource, bgFragmentSource, kaleidoscopeSource] =
-    await Promise.all([
-      loadText('shaders/basic.vert'),
-      loadText('shaders/basic.frag'),
-      loadText('shaders/background.vert'),
-      loadText('shaders/background.frag'),
-      loadText('shaders/kaleidoscope.glsl'),
-    ]);
+  // Two shader programs: one for the solid scene objects, one for the light-show wall.
+  const [vertexSource, fragmentSource, wallVertexSource, wallFragmentSource] = await Promise.all([
+    loadText('shaders/basic.vert'),
+    loadText('shaders/basic.frag'),
+    loadText('shaders/ripple.vert'),
+    loadText('shaders/ripple.frag'),
+  ]);
 
-  // GLSL has no #include. Both fragment shaders need the light show code (the
-  // background draws it, the pole reflects it), so we paste the shared file in
-  // where each shader has the marker line. One copy of the code, used twice.
-  const include = (source) => source.replace('//#include kaleidoscope', kaleidoscopeSource);
-
-  program = createProgram(gl, vertexSource, include(fragmentSource));
+  program = createProgram(gl, vertexSource, fragmentSource);
   uniforms = getUniforms(gl, program, [
     'uModel', 'uView', 'uProjection', 'uNormalMatrix',
-    'uTexture', 'uHasTexture', 'uFallbackColor', 'uTime', 'uSpin',
+    'uTexture', 'uHasTexture', 'uFallbackColor', 'uTime',
     'uLightPositions', 'uLightColors', 'uAmbient', 'uCameraPosition',
     'uMetallic', 'uSpecular', 'uShininess', 'uReflectivity',
   ]);
 
-  backgroundProgram = createProgram(gl, bgVertexSource, include(bgFragmentSource));
-  backgroundUniforms = getUniforms(gl, backgroundProgram, [
-    'uInverseViewProjection', 'uCameraPosition', 'uTime', 'uSpin',
+  wallProgram = createProgram(gl, wallVertexSource, wallFragmentSource);
+  wallUniforms = getUniforms(gl, wallProgram, [
+    'uView', 'uProjection', 'uShowLevel', 'uRipplePhase',
+    'uModeEven', 'uModeOdd', 'uTime', 'uGlowEdges',
+    'uCircumference', 'uSpawnWindows',
   ]);
+  wall = uploadWall(createTriangleWall(LIGHT_WALL));
 
   poleCamera = new PoleCamera();
   orbitCamera = new OrbitCamera(canvas);
@@ -251,15 +288,15 @@ function setUpControls() {
   // Turn "which arrows are held" into the camera's -1 / 0 / +1 inputs.
   const sync = () => {
     poleCamera.input.spin = (held.right ? 1 : 0) - (held.left ? 1 : 0);
-    poleCamera.input.climb = (held.up ? 1 : 0) - (held.down ? 1 : 0);
-    if (held.up) poleCamera.requestReturn(); // a tap on ↑ while away is enough
-    document.querySelectorAll('#pad button').forEach((b) => {
+    poleCamera.input.climb = (held.up ? 1 : 0) - (held.down ? 1 : 0);    document.querySelectorAll('#pad button').forEach((b) => {
       b.classList.toggle('active', held[b.dataset.dir]);
     });
   };
 
   const KEY_TO_DIR = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
   window.addEventListener('keydown', (e) => {
+    // Arrow keys on a focused radio button would switch rules; send them to the camera instead.
+    if (KEY_TO_DIR[e.key] && e.target instanceof HTMLInputElement && e.target.type === 'radio') e.target.blur();
     const dir = KEY_TO_DIR[e.key];
     if (dir) { held[dir] = true; sync(); e.preventDefault(); }
     if (e.key === 'r' || e.key === 'R') poleCamera.reset();
@@ -283,8 +320,35 @@ function setUpControls() {
     button.addEventListener('pointercancel', release);
   });
 
+  // Light-show rule table: one row per rule in RULE_NAMES, with a radio button
+  // in the "even" group and one in the "odd" group. Radio buttons with the same
+  // `name` form a group: picking one unchecks the others.
+  const tableBody = document.querySelector('#mode-table tbody');
+  RULE_NAMES.forEach((ruleName, mode) => {
+    const row = tableBody.insertRow();
+    row.insertCell().textContent = `${mode}. ${ruleName}`;
+    for (const [group, defaultMode] of [['mode-even', DEFAULT_MODE_EVEN], ['mode-odd', DEFAULT_MODE_ODD]]) {
+      const radio = document.createElement('input');
+      radio.type = 'radio';
+      radio.name = group;
+      radio.value = mode;
+      radio.checked = mode === defaultMode;
+      radio.title = `${ruleName} on ${group === 'mode-even' ? 'even' : 'odd'} triangles`;
+      // After choosing, give focus back to the page: a focused radio button
+      // would otherwise grab the arrow keys and change the rule instead of spinning you.
+      radio.addEventListener('change', () => radio.blur());
+      row.insertCell().append(radio);
+    }
+  });
+
   const orbitToggle = document.getElementById('debug-orbit');
   orbitToggle.addEventListener('change', () => { useOrbitCamera = orbitToggle.checked; });
+}
+
+/** Same as GLSL's smoothstep: 0 below edge0, 1 above edge1, a smooth S-curve between. */
+function smoothstep(edge0, edge1, x) {
+  const t = Math.min(1, Math.max(0, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
 }
 
 function setStatus(text) {
@@ -295,34 +359,61 @@ function setStatus(text) {
 // Drawing
 // -----------------------------------------------------------------------------
 
-/**
- * Draw the light show as a full-screen backdrop.
- *
- * One big triangle covers the whole screen (no vertex buffer needed: the vertex
- * shader makes its corners from gl_VertexID). For every pixel, the fragment
- * shader works out which DIRECTION in the world that pixel looks toward, and
- * colors it by direction. So the backdrop is attached to the world, not the
- * screen: when you spin, it sweeps past exactly like a real wall would.
- */
-function drawBackground(view, projection, eye, time, spin) {
-  // The inverse of (projection * view) takes a point on the screen back into the world.
-  const viewProjection = mat4.multiply(mat4.create(), projection, view);
-  const inverseViewProjection = mat4.invert(mat4.create(), viewProjection);
-
-  gl.useProgram(backgroundProgram);
-  gl.uniformMatrix4fv(backgroundUniforms.uInverseViewProjection, false, inverseViewProjection);
-  gl.uniform3fv(backgroundUniforms.uCameraPosition, eye);
-  gl.uniform1f(backgroundUniforms.uTime, time);
-  gl.uniform1f(backgroundUniforms.uSpin, spin);
-
-  // It's infinitely far away: don't depth test it and don't write depth, so
-  // everything drawn afterwards appears in front of it.
-  gl.disable(gl.DEPTH_TEST);
-  gl.depthMask(false);
+/** Upload the light-show wall. Attribute locations match layout(location = N) in ripple.vert. */
+function uploadWall(mesh) {
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  createAttributeBuffer(gl, 0, mesh.positions, 3); // aPosition
+  createAttributeBuffer(gl, 1, mesh.barys, 3);     // aBary
+  createAttributeBuffer(gl, 2, mesh.colors0, 3);   // aColor0
+  createAttributeBuffer(gl, 3, mesh.colors1, 3);   // aColor1
+  createAttributeBuffer(gl, 4, mesh.colors2, 3);   // aColor2
+  createAttributeBuffer(gl, 5, mesh.delays, 1);    // aDelay (1 number per vertex)
+  createAttributeBuffer(gl, 6, mesh.walls, 2);     // aWall
   gl.bindVertexArray(null);
-  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  return { vao, vertexCount: mesh.vertexCount, circumference: mesh.circumference };
+}
+
+/**
+ * Draw the light-show wall with ADDITIVE BLENDING.
+ *
+ * Normally a new pixel REPLACES what was there. With blendFunc(ONE, ONE) the
+ * new color is ADDED to what's already on screen: final = new + old. Light works
+ * that way (two projectors on one wall add up), and it means a black pixel
+ * (show turned off) adds nothing, so the wall becomes completely invisible when
+ * you stop spinning. It doesn't hide the dark room behind it.
+ *
+ * It is drawn BEFORE the stage and pole and does not write depth, so those are
+ * always drawn on top of it. Everything on stage is closer than the wall anyway.
+ */
+function drawRippleWall(view, projection, time) {
+  if (showLevel <= 0) return; // fully dark: nothing to draw
+
+  gl.useProgram(wallProgram);
+  gl.uniformMatrix4fv(wallUniforms.uView, false, view);
+  gl.uniformMatrix4fv(wallUniforms.uProjection, false, projection);
+  gl.uniform1f(wallUniforms.uShowLevel, showLevel);
+  // (start, end) of the current spin and (start, end) of the previous one, packed in a vec4.
+  gl.uniform4f(wallUniforms.uSpawnWindows, ...currentSpinWindow, ...previousSpinWindow);
+  gl.uniform1f(wallUniforms.uTime, time);
+  // The radio buttons pick the rule for even and odd triangles (see RULE_NAMES).
+  gl.uniform1i(wallUniforms.uModeEven, Number(document.querySelector('input[name="mode-even"]:checked').value));
+  gl.uniform1i(wallUniforms.uModeOdd, Number(document.querySelector('input[name="mode-odd"]:checked').value));
+  gl.uniform1i(wallUniforms.uGlowEdges, document.getElementById('glow-edges').checked ? 1 : 0);
+
+  // Y2K rule: it works in meters on the unrolled wall, so it needs the wall's length.
+  gl.uniform1f(wallUniforms.uCircumference, wall.circumference);
+  gl.uniform1f(wallUniforms.uRipplePhase, ripplePhase);
+
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.ONE, gl.ONE);
+  gl.depthMask(false);
+
+  gl.bindVertexArray(wall.vao);
+  gl.drawArrays(gl.TRIANGLES, 0, wall.vertexCount); // no index buffer: 3 vertices per triangle
+
   gl.depthMask(true);
-  gl.enable(gl.DEPTH_TEST);
+  gl.disable(gl.BLEND);
 }
 
 function render(timeMs) {
@@ -347,15 +438,49 @@ function render(timeMs) {
   const time = (timeMs / 1000) % TIME_WRAP_SECONDS;
   const spin = poleCamera.spinVelocity; // the light show reacts to how fast you spin
 
-  // --- 1. Background: the light show, drawn first, behind everything ---
-  drawBackground(view, projection, eye, time, spin);
+  // The ripples always flow inward at a base speed, and faster the harder you spin.
+  // We ADD to the phase each frame instead of computing phase = time * speed:
+  // if speed changed, time * speed would jump, and the ripples would jerk.
+  // Adding a little each frame keeps them flowing smoothly as speed changes.
+  const ringsPerSecond = LIGHT_WALL.baseRingsPerSecond + Math.abs(spin) * LIGHT_WALL.extraRingsPerRadian;
+  ripplePhase = (ripplePhase + ringsPerSecond * dt) % 1000; // wrap so it never loses float precision
+
+  // SPINNING = a spin arrow is held while you're on the pole. (Not "spin speed > 0":
+  // after you let go, the speed takes about a second to glide to zero, and the
+  // show must not keep growing during that glide.)
+  const spinning = poleCamera.mode === 'holding' && poleCamera.input.spin !== 0;
+
+  // SHOW LEVEL: how far the show has faded in, 0..1.
+  // While spinning, `target` is where your speed says it should be (0 when slow,
+  // 1 near full speed). Once you stop, the target is 0. showLevel walks toward the
+  // target at a fixed, slow rate, so it lags behind: fadeInSeconds to fill up,
+  // fadeOutSeconds to drain. Each triangle in ripple.frag lights up when showLevel
+  // passes its own delay, so after you stop the level only falls, and no new
+  // triangles can light up.
+  const target = spinning ? smoothstep(0.15, 1.5, Math.abs(spin)) : 0;
+  if (showLevel < target) showLevel = Math.min(target, showLevel + dt / LIGHT_WALL.fadeInSeconds);
+  else showLevel = Math.max(target, showLevel - dt / LIGHT_WALL.fadeOutSeconds);
+
+  // SPAWN WINDOWS for the Y2K stickers: the time spans in which you were spinning.
+  // A sticker may only be born inside one of them, so after you stop, the stickers
+  // already showing finish fading and no new ones appear. We keep the current
+  // session and the previous one, so stickers from a spin you just stopped still
+  // fade out naturally if you start spinning again right away.
+  if (spinning && !wasSpinning) {
+    previousSpinWindow = [...currentSpinWindow];
+    currentSpinWindow = [time, time];
+  }
+  if (spinning) currentSpinWindow[1] = time; // the window stays open while you spin
+  wasSpinning = spinning;
+
+  // --- 1. The light-show wall, behind everything ---
+  drawRippleWall(view, projection, time);
 
   // --- 2. Scene objects ---
   gl.useProgram(program);
   gl.uniformMatrix4fv(uniforms.uView, false, view);
   gl.uniformMatrix4fv(uniforms.uProjection, false, projection);
   gl.uniform1f(uniforms.uTime, time);
-  gl.uniform1f(uniforms.uSpin, spin);
   // Arrays of uniforms are sent as one flat list: [x0, y0, z0, x1, y1, z1].
   gl.uniform3fv(uniforms.uLightPositions, [...ROOM_LIGHT.position, ...followSpotPosition(poleCamera.angle)]);
   gl.uniform3fv(uniforms.uLightColors, [...ROOM_LIGHT.color, ...FOLLOW_SPOT.color]);
@@ -395,7 +520,7 @@ function render(timeMs) {
   }
   gl.bindVertexArray(null);
 
-  // Show only the "return" arrow while away from the pole.
+  // Away from the pole: hide the spin arrows, relabel ▲ / ▼ as walking.
   document.getElementById('pad').classList.toggle('away', poleCamera.mode !== 'holding');
 
   const degrees = ((poleCamera.angle * 180 / Math.PI) % 360 + 360) % 360;

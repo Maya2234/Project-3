@@ -14,7 +14,6 @@ uniform sampler2D uTexture;
 uniform bool uHasTexture;
 uniform vec3 uFallbackColor;
 uniform float uTime;
-uniform float uSpin;           // spin speed (rad/s); the light show reacts to it
 
 // Point lights, world space. [0] = room light (fixed), [1] = follow spot (orbits with you).
 const int NUM_LIGHTS = 2;
@@ -33,8 +32,6 @@ out vec4 fragColor;
 
 const float PI = 3.14159265;
 
-//#include kaleidoscope
-
 // Signed difference between two angles, wrapped into [-PI, PI].
 float angleDiff(float a, float b) {
   return atan(sin(a - b), cos(a - b));
@@ -52,7 +49,8 @@ float angleDiff(float a, float b) {
 // Values above 1.0 are allowed ("HDR"): a softbox is far brighter than a wall.
 // Tone mapping in main() squeezes everything back into the 0..1 a screen can show.
 //
-// Later, the kaleidoscope light show plugs in here so the pole reflects it.
+// The light-show wall is a mesh, so it can't be looked up here by direction.
+// Reflecting it would take a cube map (render the room into 6 textures) — a later step.
 // -----------------------------------------------------------------------------
 const float KEY_DIRECTION = 0.67; // compass angle of the main light (matches the light in main.js)
 
@@ -81,10 +79,6 @@ vec3 environment(vec3 R) {
 
   // Ceiling glow straight above.
   color += vec3(0.4) * smoothstep(0.85, 1.0, y);
-
-  // The light show on the walls: the SAME function the background draws, so the
-  // pole reflects exactly what is behind you. This is environment mapping.
-  color += lightShow(R, uTime, uSpin);
   return color;
 }
 
