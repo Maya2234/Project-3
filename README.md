@@ -1,4 +1,4 @@
-# Project 3: Pole — a first-person light show
+# Project 3
 
 Maya Tomarchio
 12/8/26
